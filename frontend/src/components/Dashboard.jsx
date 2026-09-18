@@ -6,6 +6,52 @@ import { API_URL } from '../config';
 // Total Vista CAREs budget
 const TOTAL_BUDGET = 2580187.75;
 
+// Month-by-month schedule generated from the step-down phases
+const buildMonthlyBreakdown = (phases, monthlyRent) => {
+  const rent = parseFloat(monthlyRent) || 0;
+  const breakdown = [];
+  let monthCounter = 1;
+
+  (phases || []).forEach((phase, idx) => {
+    for (let i = 0; i < phase.months; i++) {
+      const assistance = rent * (phase.percentage / 100);
+
+      breakdown.push({
+        month: monthCounter,
+        phase: phase.name || `Phase ${idx + 1}`,
+        percentage: phase.percentage,
+        rent,
+        assistance,
+        clientPays: rent - assistance
+      });
+
+      monthCounter++;
+    }
+  });
+
+  return breakdown;
+};
+
+// Keep a saved breakdown (including per-month overrides) unless it is missing
+// or no longer matches the number of months in the phases
+const hasUsableBreakdown = (app) => {
+  if (!app.monthlyBreakdown || app.monthlyBreakdown.length === 0) return false;
+  if (!app.phases || app.phases.length === 0) return true;
+  const phaseMonths = app.phases.reduce((sum, phase) => sum + (parseInt(phase.months) || 0), 0);
+  return app.monthlyBreakdown.length === phaseMonths;
+};
+
+// Total Assistance Requested = rental + security deposit (if included) + pro-rated + furniture
+const calculateTotalAssistance = (app) => {
+  const rental = app.monthlyBreakdown && app.monthlyBreakdown.length > 0
+    ? app.monthlyBreakdown.reduce((sum, m) => sum + (parseFloat(m.assistance) || 0), 0)
+    : parseFloat(app.totalRentalAssistance) || 0;
+  const security = app.includeSecurityDeposit === 'Yes' ? (parseFloat(app.securityDeposit) || 0) : 0;
+  const prorated = parseFloat(app.proratedAmount) || 0;
+  const furniture = parseFloat(app.furnitureAmount) || 0;
+  return rental + security + prorated + furniture;
+};
+
 function Dashboard() {
   const [applications, setApplications] = useState([]);
   const [filteredApplications, setFilteredApplications] = useState([]);
@@ -226,32 +272,10 @@ function Dashboard() {
   };
 
   const viewApplication = (app) => {
-    // Regenerate monthlyBreakdown from phases to ensure consistency
+    // Rebuild from phases only if the saved breakdown is missing or out of sync
     const appCopy = { ...app };
-    if (appCopy.phases && appCopy.phases.length > 0) {
-      const rent = parseFloat(appCopy.monthlyRent) || 0;
-      const newBreakdown = [];
-      let monthCounter = 1;
-
-      appCopy.phases.forEach((phase, idx) => {
-        for (let i = 0; i < phase.months; i++) {
-          const assistance = rent * (phase.percentage / 100);
-          const clientPays = rent - assistance;
-
-          newBreakdown.push({
-            month: monthCounter,
-            phase: phase.name || `Phase ${idx + 1}`,
-            percentage: phase.percentage,
-            rent,
-            assistance,
-            clientPays
-          });
-
-          monthCounter++;
-        }
-      });
-
-      appCopy.monthlyBreakdown = newBreakdown;
+    if (appCopy.phases && appCopy.phases.length > 0 && !hasUsableBreakdown(appCopy)) {
+      appCopy.monthlyBreakdown = buildMonthlyBreakdown(appCopy.phases, appCopy.monthlyRent);
     }
 
     setSelectedApplication(appCopy);
@@ -293,43 +317,17 @@ function Dashboard() {
   const openEditModal = (app) => {
     setEditingApplication(app);
 
-    // Regenerate monthlyBreakdown from phases to ensure consistency
+    // Rebuild from phases only if the saved breakdown is missing or out of sync,
+    // so per-month edits survive reopening
     const appCopy = { ...app };
-    if (appCopy.phases && appCopy.phases.length > 0) {
-      const rent = parseFloat(appCopy.monthlyRent) || 0;
-      const newBreakdown = [];
-      let monthCounter = 1;
+    if (appCopy.phases && appCopy.phases.length > 0 && !hasUsableBreakdown(appCopy)) {
+      appCopy.monthlyBreakdown = buildMonthlyBreakdown(appCopy.phases, appCopy.monthlyRent);
+    }
 
-      appCopy.phases.forEach((phase, idx) => {
-        for (let i = 0; i < phase.months; i++) {
-          const assistance = rent * (phase.percentage / 100);
-          const clientPays = rent - assistance;
-
-          newBreakdown.push({
-            month: monthCounter,
-            phase: phase.name || `Phase ${idx + 1}`,
-            percentage: phase.percentage,
-            rent,
-            assistance,
-            clientPays
-          });
-
-          monthCounter++;
-        }
-      });
-
-      appCopy.monthlyBreakdown = newBreakdown;
-
-      // Recalculate totals
-      const totalRental = newBreakdown.reduce((sum, m) => sum + m.assistance, 0);
-      const securityAmount = appCopy.includeSecurityDeposit === 'Yes'
-        ? (parseFloat(appCopy.securityDeposit) || 0)
-        : 0;
-
-      const proratedAmount = parseFloat(appCopy.proratedAmount) || 0;
-      appCopy.totalRentalAssistance = totalRental;
-      appCopy.totalMonths = newBreakdown.length;
-      appCopy.totalAssistanceRequested = totalRental + securityAmount + proratedAmount;
+    if (appCopy.monthlyBreakdown && appCopy.monthlyBreakdown.length > 0) {
+      appCopy.totalRentalAssistance = appCopy.monthlyBreakdown.reduce((sum, m) => sum + (parseFloat(m.assistance) || 0), 0);
+      appCopy.totalMonths = appCopy.monthlyBreakdown.length;
+      appCopy.totalAssistanceRequested = calculateTotalAssistance(appCopy);
     }
 
     setEditFormData(appCopy);
@@ -346,78 +344,28 @@ function Dashboard() {
     setEditFormData(prev => {
       const updated = { ...prev, [field]: value };
 
-      // Auto-regenerate monthlyBreakdown when phases or monthlyRent changes
+      // Changing the phases or rent rebuilds the monthly schedule (discarding per-month overrides)
       if (field === 'phases' || field === 'monthlyRent') {
         const phases = field === 'phases' ? value : updated.phases;
-        const rent = parseFloat(field === 'monthlyRent' ? value : updated.monthlyRent) || 0;
-
         if (phases && phases.length > 0) {
-          const newBreakdown = [];
-          let monthCounter = 1;
-
-          phases.forEach(phase => {
-            for (let i = 0; i < phase.months; i++) {
-              const assistance = rent * (phase.percentage / 100);
-              const clientPays = rent - assistance;
-
-              newBreakdown.push({
-                month: monthCounter,
-                phase: phase.name || `Phase ${phases.indexOf(phase) + 1}`,
-                percentage: phase.percentage,
-                rent,
-                assistance,
-                clientPays
-              });
-
-              monthCounter++;
-            }
-          });
-
-          updated.monthlyBreakdown = newBreakdown;
-
-          // Recalculate totals
-          const totalRental = newBreakdown.reduce((sum, m) => sum + m.assistance, 0);
-          const securityAmount = updated.includeSecurityDeposit === 'Yes'
-            ? (parseFloat(updated.securityDeposit) || 0)
-            : 0;
-
-          updated.totalRentalAssistance = totalRental;
-          updated.totalMonths = newBreakdown.length;
-          updated.totalAssistanceRequested = totalRental + securityAmount + (parseFloat(updated.proratedAmount) || 0);
+          updated.monthlyBreakdown = buildMonthlyBreakdown(phases, updated.monthlyRent);
+          updated.totalMonths = updated.monthlyBreakdown.length;
         }
       }
 
-      // Auto-recalculate security amount and totals when security deposit changes
-      if (field === 'securityDeposit' || field === 'includeSecurityDeposit') {
-        const securityDep = parseFloat(field === 'securityDeposit' ? value : updated.securityDeposit) || 0;
-        const includeSecDep = field === 'includeSecurityDeposit' ? value : updated.includeSecurityDeposit;
-        const newSecurityAmount = includeSecDep === 'Yes' ? securityDep : 0;
-
-        // Calculate totalRentalAssistance from monthlyBreakdown or phases
-        let totalRental = 0;
+      // Anything that feeds the total keeps it in sync
+      const totalInputs = [
+        'phases', 'monthlyRent', 'monthlyBreakdown', 'securityDeposit',
+        'includeSecurityDeposit', 'proratedAmount', 'furnitureAmount'
+      ];
+      if (totalInputs.includes(field)) {
         if (updated.monthlyBreakdown && updated.monthlyBreakdown.length > 0) {
-          totalRental = updated.monthlyBreakdown.reduce((sum, m) => sum + (parseFloat(m.assistance) || 0), 0);
-        } else if (updated.totalRentalAssistance) {
-          totalRental = parseFloat(updated.totalRentalAssistance) || 0;
+          updated.totalRentalAssistance = updated.monthlyBreakdown.reduce((sum, m) => sum + (parseFloat(m.assistance) || 0), 0);
         }
-
-        updated.securityAmount = newSecurityAmount;
-        updated.totalAssistanceRequested = totalRental + newSecurityAmount + (parseFloat(updated.proratedAmount) || 0);
-      }
-
-      // Recalculate total when the pro-rated amount changes
-      if (field === 'proratedAmount') {
-        const prorated = parseFloat(value) || 0;
-        let totalRental = 0;
-        if (updated.monthlyBreakdown && updated.monthlyBreakdown.length > 0) {
-          totalRental = updated.monthlyBreakdown.reduce((sum, m) => sum + (parseFloat(m.assistance) || 0), 0);
-        } else if (updated.totalRentalAssistance) {
-          totalRental = parseFloat(updated.totalRentalAssistance) || 0;
+        if (field === 'securityDeposit' || field === 'includeSecurityDeposit') {
+          updated.securityAmount = updated.includeSecurityDeposit === 'Yes' ? (parseFloat(updated.securityDeposit) || 0) : 0;
         }
-        const secAmt = updated.includeSecurityDeposit === 'Yes'
-          ? (parseFloat(updated.securityDeposit) || 0)
-          : 0;
-        updated.totalAssistanceRequested = totalRental + secAmt + prorated;
+        updated.totalAssistanceRequested = calculateTotalAssistance(updated);
       }
 
       return updated;
@@ -456,8 +404,11 @@ function Dashboard() {
       // Pro-rated first-month rent is added to the total Vista CAREs subsidy
       const proratedAmount = parseFloat(editFormData.proratedAmount) || 0;
 
+      // Furniture money counts toward the total
+      const furnitureAmount = parseFloat(editFormData.furnitureAmount) || 0;
+
       // Calculate total assistance requested
-      const totalAssistanceRequested = totalRentalAssistance + securityAmount + proratedAmount;
+      const totalAssistanceRequested = totalRentalAssistance + securityAmount + proratedAmount + furnitureAmount;
 
       // Update editFormData with recalculated values
       // Explicitly include securityDeposit to ensure it's saved properly (handles NaN case)
@@ -465,6 +416,7 @@ function Dashboard() {
         ...editFormData,
         securityDeposit,
         proratedAmount,
+        furnitureAmount,
         totalMonths,
         totalRentalAssistance,
         securityAmount,
@@ -611,7 +563,11 @@ function Dashboard() {
   const saveFurnitureAmount = async (appId) => {
     try {
       const furnitureAmount = parseFloat(furnitureEditValue) || 0;
-      await axios.put(`${API_URL}/applications/${appId}`, { furnitureAmount });
+      const app = applications.find(a => a.id === appId);
+      await axios.put(`${API_URL}/applications/${appId}`, {
+        furnitureAmount,
+        totalAssistanceRequested: calculateTotalAssistance({ ...app, furnitureAmount })
+      });
 
       await fetchApplications();
       await fetchStatistics();
@@ -640,7 +596,10 @@ function Dashboard() {
 
     try {
       const furnitureAmount = parseFloat(furniturePopupValue) || 0;
-      await axios.put(`${API_URL}/applications/${furniturePopupApp.id}`, { furnitureAmount });
+      await axios.put(`${API_URL}/applications/${furniturePopupApp.id}`, {
+        furnitureAmount,
+        totalAssistanceRequested: calculateTotalAssistance({ ...furniturePopupApp, furnitureAmount })
+      });
 
       await fetchApplications();
       await fetchStatistics();
@@ -675,14 +634,14 @@ function Dashboard() {
     const newBreakdown = [...budgetEditData.monthlyBreakdown];
     const numValue = parseFloat(value) || 0;
 
+    const rent = budgetEditData.monthlyRent || newBreakdown[index].rent || 0;
+
     if (field === 'assistance') {
-      newBreakdown[index].assistance = numValue;
       // Recalculate client pays based on rent
-      newBreakdown[index].clientPays = (budgetEditData.monthlyRent || newBreakdown[index].rent || 0) - numValue;
+      newBreakdown[index] = { ...newBreakdown[index], assistance: numValue, clientPays: rent - numValue };
     } else if (field === 'clientPays') {
-      newBreakdown[index].clientPays = numValue;
       // Recalculate assistance based on rent
-      newBreakdown[index].assistance = (budgetEditData.monthlyRent || newBreakdown[index].rent || 0) - numValue;
+      newBreakdown[index] = { ...newBreakdown[index], clientPays: numValue, assistance: rent - numValue };
     }
 
     setBudgetEditData(prev => ({ ...prev, monthlyBreakdown: newBreakdown }));
@@ -700,11 +659,15 @@ function Dashboard() {
 
     try {
       const totalAssistance = calculateEditedTotal();
+      const app = applications.find(a => a.id === budgetEditData.id);
 
       await axios.put(`${API_URL}/applications/${budgetEditData.id}`, {
         monthlyBreakdown: budgetEditData.monthlyBreakdown,
         totalRentalAssistance: totalAssistance,
-        totalAssistanceRequested: totalAssistance
+        totalAssistanceRequested: calculateTotalAssistance({
+          ...app,
+          monthlyBreakdown: budgetEditData.monthlyBreakdown
+        })
       });
 
       await fetchApplications();
@@ -2001,11 +1964,12 @@ function Dashboard() {
                                 value={month.assistance || 0}
                                 onChange={(e) => {
                                   const newBreakdown = [...editFormData.monthlyBreakdown];
-                                  newBreakdown[idx].assistance = parseFloat(e.target.value) || 0;
+                                  const row = { ...newBreakdown[idx], assistance: parseFloat(e.target.value) || 0 };
                                   // Recalculate clientPays based on monthlyRent
                                   if (editFormData.monthlyRent) {
-                                    newBreakdown[idx].clientPays = parseFloat(editFormData.monthlyRent) - newBreakdown[idx].assistance;
+                                    row.clientPays = parseFloat(editFormData.monthlyRent) - row.assistance;
                                   }
+                                  newBreakdown[idx] = row;
                                   handleEditChange('monthlyBreakdown', newBreakdown);
                                 }}
                                 style={{ width: '100px', padding: '0.25rem' }}
@@ -2018,11 +1982,12 @@ function Dashboard() {
                                 value={month.clientPays || 0}
                                 onChange={(e) => {
                                   const newBreakdown = [...editFormData.monthlyBreakdown];
-                                  newBreakdown[idx].clientPays = parseFloat(e.target.value) || 0;
+                                  const row = { ...newBreakdown[idx], clientPays: parseFloat(e.target.value) || 0 };
                                   // Recalculate assistance based on monthlyRent
                                   if (editFormData.monthlyRent) {
-                                    newBreakdown[idx].assistance = parseFloat(editFormData.monthlyRent) - newBreakdown[idx].clientPays;
+                                    row.assistance = parseFloat(editFormData.monthlyRent) - row.clientPays;
                                   }
+                                  newBreakdown[idx] = row;
                                   handleEditChange('monthlyBreakdown', newBreakdown);
                                 }}
                                 style={{ width: '100px', padding: '0.25rem' }}
@@ -2321,20 +2286,7 @@ function Dashboard() {
                 <div style={{ fontSize: '1.1rem' }}>
                   <strong>Total Assistance Requested:</strong>
                   <span style={{ color: '#1e40af', fontWeight: 'bold', marginLeft: '0.5rem' }}>
-                    ${(() => {
-                      // Calculate total: rental assistance + security deposit (if included) + pro-rated amount
-                      let rental = 0;
-                      if (selectedApplication.monthlyBreakdown && selectedApplication.monthlyBreakdown.length > 0) {
-                        rental = selectedApplication.monthlyBreakdown.reduce((sum, month) => sum + (month.assistance || 0), 0);
-                      } else {
-                        rental = parseFloat(selectedApplication.totalRentalAssistance) || 0;
-                      }
-                      const secDep = selectedApplication.includeSecurityDeposit === 'Yes'
-                        ? (parseFloat(selectedApplication.securityDeposit) || 0)
-                        : 0;
-                      const prorated = parseFloat(selectedApplication.proratedAmount) || 0;
-                      return (rental + secDep + prorated).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-                    })()}
+                    ${calculateTotalAssistance(selectedApplication).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </span>
                 </div>
               </div>
