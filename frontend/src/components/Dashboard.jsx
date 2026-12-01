@@ -32,6 +32,12 @@ const buildMonthlyBreakdown = (phases, monthlyRent) => {
   return breakdown;
 };
 
+// Amount due for one month: its own override (e.g. month 1 with deposit/fees) or the base rent
+const getRowRent = (month, monthlyRent) => {
+  const rowRent = parseFloat(month.rent);
+  return Number.isFinite(rowRent) ? rowRent : (parseFloat(monthlyRent) || 0);
+};
+
 // Keep a saved breakdown (including per-month overrides) unless it is missing
 // or no longer matches the number of months in the phases
 const hasUsableBreakdown = (app) => {
@@ -459,50 +465,17 @@ function Dashboard() {
     }
   };
 
-  const calculateTotalSubsidizedDollars = () => {
-    // Only count approved applications
-    const approvedApps = filteredApplications.filter(app => app.status === 'approved');
+  // Every approved dollar: monthly rental assistance + first month total (incl. deposit)
+  // + pro-rated + furniture (see calculateTotalAssistance)
+  const sumApprovedTotals = (apps) =>
+    apps.filter(app => app.status === 'approved')
+      .reduce((sum, app) => sum + calculateTotalAssistance(app), 0);
 
-    let total = 0;
-    approvedApps.forEach(app => {
-      // Try to get from monthly breakdown first (most accurate)
-      if (app.monthlyBreakdown && app.monthlyBreakdown.length > 0) {
-        const appTotal = app.monthlyBreakdown.reduce((sum, month) => sum + (month.assistance || 0), 0);
-        total += appTotal;
-      } else if (app.totalRentalAssistance) {
-        // Fallback to totalRentalAssistance
-        total += parseFloat(app.totalRentalAssistance);
-      } else if (app.totalAssistanceRequested) {
-        // Final fallback
-        total += parseFloat(app.totalAssistanceRequested);
-      }
-      // Pro-rated first-month rent is paid out of the same subsidy pool
-      total += parseFloat(app.proratedAmount) || 0;
-    });
+  // Approved dollars within the current filters
+  const calculateTotalSubsidizedDollars = () => sumApprovedTotals(filteredApplications);
 
-    return total;
-  };
-
-  // Calculate budget spent from ALL approved applications (not filtered)
-  const calculateBudgetSpent = () => {
-    const approvedApps = applications.filter(app => app.status === 'approved');
-
-    let total = 0;
-    approvedApps.forEach(app => {
-      if (app.monthlyBreakdown && app.monthlyBreakdown.length > 0) {
-        const appTotal = app.monthlyBreakdown.reduce((sum, month) => sum + (month.assistance || 0), 0);
-        total += appTotal;
-      } else if (app.totalRentalAssistance) {
-        total += parseFloat(app.totalRentalAssistance);
-      } else if (app.totalAssistanceRequested) {
-        total += parseFloat(app.totalAssistanceRequested);
-      }
-      // Pro-rated first-month rent is paid out of the same subsidy pool
-      total += parseFloat(app.proratedAmount) || 0;
-    });
-
-    return total;
-  };
+  // Total approved across ALL applications (not filtered)
+  const totalApproved = sumApprovedTotals(applications);
 
   // Calculate furniture money spent from ALL approved applications
   const calculateFurnitureSpent = () => {
@@ -517,26 +490,16 @@ function Dashboard() {
   };
 
   const furnitureSpent = calculateFurnitureSpent();
-  // Furniture money draws from the same shared budget pool as rental assistance
-  const budgetSpent = calculateBudgetSpent() + furnitureSpent;
+  // Budget spent = total approved (already includes furniture, deposit, pro-rated)
+  const budgetSpent = totalApproved;
   const budgetRemaining = TOTAL_BUDGET - budgetSpent;
   const budgetPercentUsed = (budgetSpent / TOTAL_BUDGET) * 100;
 
-  // Get approved applications with their assistance amounts for the budget modal
+  // Get approved applications with their full committed amounts for the budget modal
   const getApprovedApplicationsWithAmounts = () => {
     return applications
       .filter(app => app.status === 'approved')
-      .map(app => {
-        let assistanceAmount = 0;
-        if (app.monthlyBreakdown && app.monthlyBreakdown.length > 0) {
-          assistanceAmount = app.monthlyBreakdown.reduce((sum, month) => sum + (month.assistance || 0), 0);
-        } else if (app.totalRentalAssistance) {
-          assistanceAmount = parseFloat(app.totalRentalAssistance);
-        } else if (app.totalAssistanceRequested) {
-          assistanceAmount = parseFloat(app.totalAssistanceRequested);
-        }
-        return { ...app, assistanceAmount };
-      })
+      .map(app => ({ ...app, assistanceAmount: calculateTotalAssistance(app) }))
       .sort((a, b) => new Date(b.approvalDate || b.submittedDate) - new Date(a.approvalDate || a.submittedDate));
   };
 
@@ -634,9 +597,13 @@ function Dashboard() {
     const newBreakdown = [...budgetEditData.monthlyBreakdown];
     const numValue = parseFloat(value) || 0;
 
-    const rent = budgetEditData.monthlyRent || newBreakdown[index].rent || 0;
+    const rent = getRowRent(newBreakdown[index], budgetEditData.monthlyRent);
 
-    if (field === 'assistance') {
+    if (field === 'rent') {
+      // New amount due for this month: re-split it by the phase percentage
+      const assistance = numValue * ((parseFloat(newBreakdown[index].percentage) || 0) / 100);
+      newBreakdown[index] = { ...newBreakdown[index], rent: numValue, assistance, clientPays: numValue - assistance };
+    } else if (field === 'assistance') {
       // Recalculate client pays based on rent
       newBreakdown[index] = { ...newBreakdown[index], assistance: numValue, clientPays: rent - numValue };
     } else if (field === 'clientPays') {
@@ -943,7 +910,7 @@ function Dashboard() {
             </div>
             <div class="financial-item">
               <div class="label">Total Assistance Requested</div>
-              <div class="value blue">${formatCurrency(totalVistaCares + (app.includeSecurityDeposit === 'Yes' ? (parseFloat(app.securityDeposit) || 0) : 0))}</div>
+              <div class="value blue">${formatCurrency(calculateTotalAssistance(app))}</div>
             </div>
           </div>
           <div style="margin-top: 10px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; text-align: center;">
@@ -952,11 +919,11 @@ function Dashboard() {
               <div class="value">${app.totalMonths || 'N/A'} months</div>
             </div>
             <div class="financial-item">
-              <div class="label">Security Deposit Included</div>
+              <div class="label">First Month Total (Including Deposit) Included</div>
               <div class="value">${app.includeSecurityDeposit || 'N/A'}</div>
             </div>
             <div class="financial-item">
-              <div class="label">Security Amount</div>
+              <div class="label">First Month Total (Including Deposit)</div>
               <div class="value">${app.includeSecurityDeposit === 'Yes' ? formatCurrency(app.securityDeposit) : 'N/A'}</div>
             </div>
           </div>
@@ -1091,7 +1058,7 @@ function Dashboard() {
           <div class="section-content">
             <div class="grid">
               <div class="grid-item"><strong>Monthly Rent:</strong> <span>${formatCurrency(app.monthlyRent)}</span></div>
-              <div class="grid-item"><strong>Security Deposit:</strong> <span>${formatCurrency(app.securityDeposit)}</span></div>
+              <div class="grid-item"><strong>First Month Total (Including Deposit):</strong> <span>${formatCurrency(app.securityDeposit)}</span></div>
               <div class="grid-item"><strong>Lease Start Date:</strong> <span>${formatDate(app.leaseStartDate)}</span></div>
               <div class="grid-item"><strong>Lease End Date:</strong> <span>${formatDate(app.leaseEndDate)}</span></div>
               <div class="grid-item"><strong>Lease Term:</strong> <span>${app.leaseTermMonths || app.totalMonths || 'N/A'} months</span></div>
@@ -1161,6 +1128,7 @@ function Dashboard() {
                   <th>Month</th>
                   <th>Phase</th>
                   <th class="text-right">Vista CAREs %</th>
+                  <th class="text-right">Amount Due</th>
                   <th class="text-right">Vista CAREs Assistance</th>
                   <th class="text-right">Client Pays</th>
                 </tr>
@@ -1171,6 +1139,7 @@ function Dashboard() {
                     <td>${month.month}</td>
                     <td>${month.phase}</td>
                     <td class="text-right">${month.percentage}%</td>
+                    <td class="text-right">${formatCurrency(getRowRent(month, app.monthlyRent))}${month.note ? `<br><small>${String(month.note).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))}</small>` : ''}</td>
                     <td class="text-right">${formatCurrency(month.assistance)}</td>
                     <td class="text-right">${formatCurrency(month.clientPays)}</td>
                   </tr>
@@ -1178,7 +1147,7 @@ function Dashboard() {
               </tbody>
               <tfoot>
                 <tr>
-                  <td colspan="3"><strong>TOTALS</strong></td>
+                  <td colspan="4"><strong>TOTALS</strong></td>
                   <td class="text-right" style="color: #059669;">${formatCurrency(totalVistaCares)}</td>
                   <td class="text-right" style="color: #dc2626;">${formatCurrency(totalClientPays)}</td>
                 </tr>
@@ -1362,7 +1331,7 @@ function Dashboard() {
             onClick={() => setFilters(prev => ({ ...prev, status: 'approved' }))}
           >
             <h3>Total Approved</h3>
-            <div className="stat-number">${statistics.totalApproved.toLocaleString()}</div>
+            <div className="stat-number">${totalApproved.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
           </div>
           <div
             className="stat-card clickable"
@@ -1794,7 +1763,7 @@ function Dashboard() {
                     />
                   </div>
                   <div>
-                    <label><strong>Security Deposit:</strong></label>
+                    <label><strong>First Month Total (Including Deposit):</strong></label>
                     <input
                       type="number"
                       step="0.01"
@@ -1938,7 +1907,9 @@ function Dashboard() {
                 <div className="detail-section">
                   <h3>Monthly Payment Breakdown (Editable)</h3>
                   <p style={{ fontSize: '0.9rem', color: '#666', marginBottom: '1rem' }}>
-                    You can edit the Vista CAREs Assistance and Client Pays amounts for each month:
+                    Edit any month's Amount Due, Vista CAREs Assistance, or Client Pays. Month 1 often differs
+                    (deposit, move-in fees, etc.): raise its Amount Due and the split recalculates; then adjust as needed.
+                    Changing Monthly Rent or the Step-Down Phases rebuilds this schedule and clears these edits.
                   </p>
                   <div style={{ maxHeight: '400px', overflowY: 'auto' }}>
                     <table className="detail-table">
@@ -1947,13 +1918,22 @@ function Dashboard() {
                           <th>Month</th>
                           <th>Phase</th>
                           <th>Vista CAREs %</th>
+                          <th>Amount Due ($)</th>
                           <th>Vista CAREs Assistance ($)</th>
                           <th>Client Pays ($)</th>
+                          <th>Note</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {editFormData.monthlyBreakdown.map((month, idx) => (
-                          <tr key={idx}>
+                        {editFormData.monthlyBreakdown.map((month, idx) => {
+                          const rowRent = getRowRent(month, editFormData.monthlyRent);
+                          const updateRow = (changes) => {
+                            const newBreakdown = [...editFormData.monthlyBreakdown];
+                            newBreakdown[idx] = { ...newBreakdown[idx], ...changes };
+                            handleEditChange('monthlyBreakdown', newBreakdown);
+                          };
+                          return (
+                          <tr key={idx} style={rowRent !== (parseFloat(editFormData.monthlyRent) || 0) ? { backgroundColor: '#fffbeb' } : undefined}>
                             <td>{month.month}</td>
                             <td>{month.phase}</td>
                             <td>{month.percentage}%</td>
@@ -1961,16 +1941,24 @@ function Dashboard() {
                               <input
                                 type="number"
                                 step="0.01"
+                                value={rowRent}
+                                onChange={(e) => {
+                                  const rent = parseFloat(e.target.value) || 0;
+                                  // New amount due: re-split it by this month's phase percentage
+                                  const assistance = rent * ((parseFloat(month.percentage) || 0) / 100);
+                                  updateRow({ rent, assistance, clientPays: rent - assistance });
+                                }}
+                                style={{ width: '100px', padding: '0.25rem' }}
+                              />
+                            </td>
+                            <td>
+                              <input
+                                type="number"
+                                step="0.01"
                                 value={month.assistance || 0}
                                 onChange={(e) => {
-                                  const newBreakdown = [...editFormData.monthlyBreakdown];
-                                  const row = { ...newBreakdown[idx], assistance: parseFloat(e.target.value) || 0 };
-                                  // Recalculate clientPays based on monthlyRent
-                                  if (editFormData.monthlyRent) {
-                                    row.clientPays = parseFloat(editFormData.monthlyRent) - row.assistance;
-                                  }
-                                  newBreakdown[idx] = row;
-                                  handleEditChange('monthlyBreakdown', newBreakdown);
+                                  const assistance = parseFloat(e.target.value) || 0;
+                                  updateRow({ rent: rowRent, assistance, clientPays: rowRent - assistance });
                                 }}
                                 style={{ width: '100px', padding: '0.25rem' }}
                               />
@@ -1981,30 +1969,35 @@ function Dashboard() {
                                 step="0.01"
                                 value={month.clientPays || 0}
                                 onChange={(e) => {
-                                  const newBreakdown = [...editFormData.monthlyBreakdown];
-                                  const row = { ...newBreakdown[idx], clientPays: parseFloat(e.target.value) || 0 };
-                                  // Recalculate assistance based on monthlyRent
-                                  if (editFormData.monthlyRent) {
-                                    row.assistance = parseFloat(editFormData.monthlyRent) - row.clientPays;
-                                  }
-                                  newBreakdown[idx] = row;
-                                  handleEditChange('monthlyBreakdown', newBreakdown);
+                                  const clientPays = parseFloat(e.target.value) || 0;
+                                  updateRow({ rent: rowRent, clientPays, assistance: rowRent - clientPays });
                                 }}
                                 style={{ width: '100px', padding: '0.25rem' }}
                               />
                             </td>
+                            <td>
+                              <input
+                                type="text"
+                                value={month.note || ''}
+                                placeholder={idx === 0 ? 'e.g. incl. deposit' : ''}
+                                onChange={(e) => updateRow({ note: e.target.value })}
+                                style={{ width: '140px', padding: '0.25rem' }}
+                              />
+                            </td>
                           </tr>
-                        ))}
+                          );
+                        })}
                       </tbody>
                       <tfoot>
                         <tr style={{ fontWeight: 'bold', backgroundColor: '#f3f4f6' }}>
-                          <td colSpan="3">TOTALS</td>
+                          <td colSpan="4">TOTALS</td>
                           <td style={{ color: '#059669' }}>
                             ${editFormData.monthlyBreakdown.reduce((sum, m) => sum + (m.assistance || 0), 0).toFixed(2)}
                           </td>
                           <td style={{ color: '#dc2626' }}>
                             ${editFormData.monthlyBreakdown.reduce((sum, m) => sum + (m.clientPays || 0), 0).toFixed(2)}
                           </td>
+                          <td></td>
                         </tr>
                       </tfoot>
                     </table>
@@ -2078,7 +2071,7 @@ function Dashboard() {
                     />
                   </div>
                   <div>
-                    <label><strong>Security Amount (from Security Deposit):</strong></label>
+                    <label><strong>First Month Total (Including Deposit):</strong></label>
                     <input
                       type="number"
                       step="0.01"
@@ -2273,9 +2266,9 @@ function Dashboard() {
                   </span>
                 </div>
                 <div><strong>Program Duration:</strong> {selectedApplication.totalMonths || 'N/A'} months</div>
-                <div><strong>Security Deposit Included:</strong> {selectedApplication.includeSecurityDeposit || 'N/A'}</div>
+                <div><strong>First Month Total (Including Deposit) Included:</strong> {selectedApplication.includeSecurityDeposit || 'N/A'}</div>
                 {selectedApplication.includeSecurityDeposit === 'Yes' && selectedApplication.securityDeposit && (
-                  <div><strong>Security Deposit Amount:</strong> ${parseFloat(selectedApplication.securityDeposit).toFixed(2)}</div>
+                  <div><strong>First Month Total (Including Deposit):</strong> ${parseFloat(selectedApplication.securityDeposit).toFixed(2)}</div>
                 )}
                 {parseFloat(selectedApplication.furnitureAmount) > 0 && (
                   <div><strong>Furniture Amount:</strong> ${parseFloat(selectedApplication.furnitureAmount).toFixed(2)}</div>
@@ -2392,7 +2385,7 @@ function Dashboard() {
               <h3>Lease Information</h3>
               <div className="detail-grid">
                 <div><strong>Monthly Rent:</strong> ${parseFloat(selectedApplication.monthlyRent || 0).toFixed(2)}</div>
-                <div><strong>Security Deposit:</strong> ${parseFloat(selectedApplication.securityDeposit || 0).toFixed(2)}</div>
+                <div><strong>First Month Total (Including Deposit):</strong> ${parseFloat(selectedApplication.securityDeposit || 0).toFixed(2)}</div>
                 <div><strong>Lease Start Date:</strong> {selectedApplication.leaseStartDate ? new Date(selectedApplication.leaseStartDate).toLocaleDateString() : 'N/A'}</div>
                 <div><strong>Lease End Date:</strong> {selectedApplication.leaseEndDate ? new Date(selectedApplication.leaseEndDate).toLocaleDateString() : 'N/A'}</div>
                 <div><strong>Lease Term:</strong> {selectedApplication.leaseTermMonths || selectedApplication.totalMonths || 'N/A'} months</div>
@@ -2475,6 +2468,7 @@ function Dashboard() {
                       <th>Month</th>
                       <th>Phase</th>
                       <th>Vista CAREs %</th>
+                      <th>Amount Due</th>
                       <th>Vista CAREs Assistance</th>
                       <th>Client Pays</th>
                     </tr>
@@ -2485,14 +2479,18 @@ function Dashboard() {
                         <td>{month.month}</td>
                         <td>{month.phase}</td>
                         <td>{month.percentage}%</td>
-                        <td>${month.assistance.toFixed(2)}</td>
-                        <td>${month.clientPays.toFixed(2)}</td>
+                        <td>
+                          ${getRowRent(month, selectedApplication.monthlyRent).toFixed(2)}
+                          {month.note && <div style={{ fontSize: '0.8rem', color: '#666' }}>{month.note}</div>}
+                        </td>
+                        <td>${(parseFloat(month.assistance) || 0).toFixed(2)}</td>
+                        <td>${(parseFloat(month.clientPays) || 0).toFixed(2)}</td>
                       </tr>
                     ))}
                   </tbody>
                   <tfoot>
                     <tr style={{ fontWeight: 'bold', backgroundColor: '#f3f4f6' }}>
-                      <td colSpan="3">TOTALS</td>
+                      <td colSpan="4">TOTALS</td>
                       <td style={{ color: '#059669' }}>
                         ${selectedApplication.monthlyBreakdown.reduce((sum, month) => sum + (month.assistance || 0), 0).toFixed(2)}
                       </td>
@@ -2645,7 +2643,7 @@ function Dashboard() {
                             <td>{app.agencyName}</td>
                             <td style={{ textAlign: 'right', fontWeight: 'bold', color: '#059669' }}>
                               ${expandedBudgetApp === app.id && budgetEditData
-                                ? calculateEditedTotal().toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                                ? calculateTotalAssistance({ ...app, monthlyBreakdown: budgetEditData.monthlyBreakdown }).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
                                 : app.assistanceAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                             </td>
                             <td>
@@ -2697,7 +2695,20 @@ function Dashboard() {
                                                 <td style={{ padding: '0.5rem' }}>{month.month}</td>
                                                 <td style={{ padding: '0.5rem' }}>{month.phase}</td>
                                                 <td style={{ padding: '0.5rem', textAlign: 'right' }}>
-                                                  ${(month.rent || budgetEditData.monthlyRent || 0).toFixed(2)}
+                                                  <input
+                                                    type="number"
+                                                    step="0.01"
+                                                    value={getRowRent(month, budgetEditData.monthlyRent)}
+                                                    onChange={(e) => handleBudgetBreakdownChange(idx, 'rent', e.target.value)}
+                                                    title={month.note || ''}
+                                                    style={{
+                                                      width: '100px',
+                                                      padding: '0.35rem',
+                                                      border: '1px solid #cbd5e1',
+                                                      borderRadius: '4px',
+                                                      textAlign: 'right'
+                                                    }}
+                                                  />
                                                 </td>
                                                 <td style={{ padding: '0.5rem', textAlign: 'right' }}>
                                                   <input
