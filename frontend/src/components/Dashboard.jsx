@@ -38,6 +38,11 @@ const getRowRent = (month, monthlyRent) => {
   return Number.isFinite(rowRent) ? rowRent : (parseFloat(monthlyRent) || 0);
 };
 
+// Lease dates are calendar dates with no time. Show them in UTC so a lease starting
+// 2/1 doesn't display as 1/31 in Pacific time
+const formatLeaseDate = (dateStr) =>
+  dateStr ? new Date(dateStr).toLocaleDateString(undefined, { timeZone: 'UTC' }) : 'N/A';
+
 // Keep a saved breakdown (including per-month overrides) unless it is missing
 // or no longer matches the number of months in the phases
 const hasUsableBreakdown = (app) => {
@@ -1059,8 +1064,8 @@ function Dashboard() {
             <div class="grid">
               <div class="grid-item"><strong>Monthly Rent:</strong> <span>${formatCurrency(app.monthlyRent)}</span></div>
               <div class="grid-item"><strong>First Month Total (Including Deposit):</strong> <span>${formatCurrency(app.securityDeposit)}</span></div>
-              <div class="grid-item"><strong>Lease Start Date:</strong> <span>${formatDate(app.leaseStartDate)}</span></div>
-              <div class="grid-item"><strong>Lease End Date:</strong> <span>${formatDate(app.leaseEndDate)}</span></div>
+              <div class="grid-item"><strong>Lease Start Date:</strong> <span>${formatLeaseDate(app.leaseStartDate)}</span></div>
+              <div class="grid-item"><strong>Lease End Date:</strong> <span>${formatLeaseDate(app.leaseEndDate)}</span></div>
               <div class="grid-item"><strong>Lease Term:</strong> <span>${app.leaseTermMonths || app.totalMonths || 'N/A'} months</span></div>
               <div class="grid-item"><strong>Rent Due Day:</strong> <span>${app.rentDueDay || 'N/A'}</span></div>
             </div>
@@ -1877,7 +1882,7 @@ function Dashboard() {
                     <input
                       type="date"
                       value={editFormData.leaseStartDate?.split('T')[0] || ''}
-                      onChange={(e) => handleEditChange('leaseStartDate', e.target.value)}
+                      onChange={(e) => handleEditChange('leaseStartDate', e.target.value || null)}
                       style={{ width: '100%', padding: '0.5rem', marginTop: '0.25rem' }}
                     />
                   </div>
@@ -1886,7 +1891,7 @@ function Dashboard() {
                     <input
                       type="date"
                       value={editFormData.leaseEndDate?.split('T')[0] || ''}
-                      onChange={(e) => handleEditChange('leaseEndDate', e.target.value)}
+                      onChange={(e) => handleEditChange('leaseEndDate', e.target.value || null)}
                       style={{ width: '100%', padding: '0.5rem', marginTop: '0.25rem' }}
                     />
                   </div>
@@ -2386,8 +2391,8 @@ function Dashboard() {
               <div className="detail-grid">
                 <div><strong>Monthly Rent:</strong> ${parseFloat(selectedApplication.monthlyRent || 0).toFixed(2)}</div>
                 <div><strong>First Month Total (Including Deposit):</strong> ${parseFloat(selectedApplication.securityDeposit || 0).toFixed(2)}</div>
-                <div><strong>Lease Start Date:</strong> {selectedApplication.leaseStartDate ? new Date(selectedApplication.leaseStartDate).toLocaleDateString() : 'N/A'}</div>
-                <div><strong>Lease End Date:</strong> {selectedApplication.leaseEndDate ? new Date(selectedApplication.leaseEndDate).toLocaleDateString() : 'N/A'}</div>
+                <div><strong>Lease Start Date:</strong> {formatLeaseDate(selectedApplication.leaseStartDate)}</div>
+                <div><strong>Lease End Date:</strong> {formatLeaseDate(selectedApplication.leaseEndDate)}</div>
                 <div><strong>Lease Term:</strong> {selectedApplication.leaseTermMonths || selectedApplication.totalMonths || 'N/A'} months</div>
                 <div><strong>Rent Due Day:</strong> {selectedApplication.rentDueDay || 'N/A'}</div>
               </div>
